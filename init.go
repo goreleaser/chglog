@@ -45,6 +45,12 @@ func versionsInRepo(gitRepo *git.Repository) (map[plumbing.Hash]*semver.Version,
 			hash = c.Hash
 		}
 
+		// Several tags may point at the same commit (e.g. v1.0.0 and v1.0.0-rc.1).
+		// Keep the highest version, so a release is never hidden by a pre-release.
+		if existing, ok := tags[hash]; ok && !version.GreaterThan(existing) {
+			return nil
+		}
+
 		tags[hash] = version
 
 		return nil

@@ -250,3 +250,27 @@ func TestSemverTag(t *testing.T) {
 		convey.So(cle[0].Semver, convey.ShouldEqual, tag)
 	})
 }
+
+func TestPrereleaseAndReleaseTagOnSameCommit(t *testing.T) {
+	convey.Convey("A release tag must not be hidden by a pre-release tag on the same commit", t, func() {
+		// Tag iteration order is not guaranteed, so repeat with fresh repos.
+		for i := 0; i < 20; i++ {
+			repo := newTestRepo()
+			hash := repo.modifyAndCommit(defCommitOptions())
+
+			for _, tag := range []string{"v1.0.0", "v1.0.0-rc.1"} {
+				if _, err := repo.Git.CreateTag(tag, hash, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cle, err := InitChangelog(repo.Git, "", nil, nil, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			convey.So(cle, convey.ShouldHaveLength, 1)
+			convey.So(cle[0].Semver, convey.ShouldEqual, "1.0.0")
+		}
+	})
+}
