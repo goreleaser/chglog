@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/memfs"
 	"github.com/go-git/go-git/v5"
@@ -249,4 +250,95 @@ func TestSemverTag(t *testing.T) {
 		convey.So(cle, convey.ShouldHaveLength, 1)
 		convey.So(cle[0].Semver, convey.ShouldEqual, tag)
 	})
+}
+
+func TestPickVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want string
+	}{
+		{"release vs same-core prerelease", "v1.0.0", "v1.0.0-rc.1", "v1.0.0"},
+		{"release vs later patch prerelease", "v1.0.0", "v1.0.1-rc.1", "v1.0.0"},
+		{"release vs later minor prerelease", "v1.0.0", "v1.1.0-rc.1", "v1.0.0"},
+		{"release vs later major prerelease", "v1.0.0", "v2.0.0-rc.1", "v1.0.0"},
+		{"older release vs newer prerelease", "v1.0.0", "v3.0.0-beta", "v1.0.0"},
+		{"two prereleases pick highest", "v1.0.0-rc.1", "v1.0.0-rc.2", "v1.0.0-rc.2"},
+		{"prerelease only stays prerelease", "v1.0.0-rc.1", "v1.0.1-rc.1", "v1.0.1-rc.1"},
+		// One entry per commit: the highest stable version is the one kept.
+		{"multiple stable picks highest", "v1.0.0", "v1.1.0", "v1.1.0"},
+		{"multiple stable picks highest major", "v1.1.0", "v2.0.0", "v2.0.0"},
+		// Equal precedence: build metadata is not ordered by semver, so the
+		// raw tag string is used as a deterministic tie-break.
+		{"build metadata tie-break", "v1.0.0+bbb", "v1.0.0+aaa", "v1.0.0+aaa"},
+	}
+
+	for _, tc := range cases {
+		a, b := semver.MustParse(tc.a), semver.MustParse(tc.b)
+		if got := pickVersion(a, b); got.Original() != tc.want {
+			t.Errorf("%s: pickVersion(%s, %s) = %s, want %s", tc.name, tc.a, tc.b, got.Original(), tc.want)
+		}
+
+		if got := pickVersion(b, a); got.Original() != tc.want {
+			t.Errorf("%s: pickVersion(%s, %s) = %s, want %s", tc.name, tc.b, tc.a, got.Original(), tc.want)
+		}
+	}
+
+	if got := pickVersion(nil, semver.MustParse("v1.0.0")); got.Original() != "v1.0.0" {
+		t.Errorf("pickVersion(nil, v1.0.0) = %s", got.Original())
+	}
+}
+
+// TestSameCommitTagSelection runs InitChangelog end to end. Tag iteration
+// order is a map range in the in-memory store, so the exact order is not
+// controlled here; TestPickVersion covers both argument orders
+// deterministically. Every case below fails on a precedence-only rule.
+func TestSameCommitTagSelection(t *testing.T) {
+	cases := []struct {
+		name      string
+		tags      []string
+		annotated bool
+		want      []string
+	}{
+		{"same-core prerelease", []string{"v1.0.0", "v1.0.0-rc.1"}, false, []string{"1.0.0"}},
+		{"later patch prerelease", []string{"v1.0.0", "v1.0.1-rc.1"}, false, []string{"1.0.0"}},
+		{"later minor prerelease", []string{"v1.0.0", "v1.1.0-rc.1"}, true, []string{"1.0.0"}},
+		{"later major prerelease", []string{"v1.0.0", "v2.0.0-rc.1"}, false, []string{"1.0.0"}},
+		{"later major prerelease annotated", []string{"v1.0.0", "v2.0.0-rc.1"}, true, []string{"1.0.0"}},
+		{"multiple stable keeps highest", []string{"v1.0.0", "v1.1.0", "v2.0.0"}, false, []string{"2.0.0"}},
+		{"prerelease only gives no entry", []string{"v1.0.0-rc.1", "v1.0.0-rc.2"}, false, []string{}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newTestRepo()
+			hash := repo.modifyAndCommit(defCommitOptions())
+
+			for i, tag := range tc.tags {
+				var opts *git.CreateTagOptions
+				// Mix annotated and lightweight tags on the same commit.
+				if tc.annotated && i%2 == 0 {
+					opts = &git.CreateTagOptions{Tagger: defSignature(), Message: tag}
+				}
+
+				if _, err := repo.Git.CreateTag(tag, hash, opts); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cle, err := InitChangelog(repo.Git, "", nil, nil, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := make([]string, 0, len(cle))
+			for _, e := range cle {
+				got = append(got, e.Semver)
+			}
+
+			if len(got) != len(tc.want) || (len(got) == 1 && got[0] != tc.want[0]) {
+				t.Errorf("got entries %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

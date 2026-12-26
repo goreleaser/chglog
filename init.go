@@ -11,6 +11,44 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
+// pickVersion chooses which of two tags on the same commit represents it.
+// The changelog keeps one entry per commit, and InitChangelog skips
+// pre-releases, so the policy is:
+//
+//  1. a stable release always wins over a pre-release, whatever the version
+//     numbers (v1.0.0 beats v1.0.1-rc.1 and v2.0.0-rc.1);
+//  2. otherwise the highest semver precedence wins (1.0.0, 1.1.0 and 2.0.0 on
+//     one commit yield only 2.0.0);
+//  3. versions of equal precedence (e.g. differing only in build metadata,
+//     which semver does not order) are broken deterministically by comparing
+//     the raw tag strings; this is not a statement about semver precedence.
+//
+// current may be nil when no tag has been seen for the commit yet.
+func pickVersion(current, candidate *semver.Version) *semver.Version {
+	if current == nil {
+		return candidate
+	}
+
+	if cs, ns := current.Prerelease() == "", candidate.Prerelease() == ""; cs != ns {
+		if ns {
+			return candidate
+		}
+
+		return current
+	}
+
+	switch {
+	case candidate.GreaterThan(current):
+		return candidate
+	case current.GreaterThan(candidate):
+		return current
+	case candidate.Original() < current.Original():
+		return candidate
+	default:
+		return current
+	}
+}
+
 func versionsInRepo(gitRepo *git.Repository) (map[plumbing.Hash]*semver.Version, error) {
 	tagRefs, err := gitRepo.Tags()
 	if err != nil {
@@ -45,7 +83,8 @@ func versionsInRepo(gitRepo *git.Repository) (map[plumbing.Hash]*semver.Version,
 			hash = c.Hash
 		}
 
-		tags[hash] = version
+		// Several tags may point at the same commit; keep exactly one.
+		tags[hash] = pickVersion(tags[hash], version)
 
 		return nil
 	})
